@@ -18,7 +18,7 @@
 #define MOD_NOREPEAT 0x4000
 #endif
 
-#define NUM_DESKTOPS 4
+#define NUM_DESKTOPS 6
 
 typedef struct {
 	HWND *windows;
@@ -92,7 +92,12 @@ static void trayicon_init(Trayicon *t)
 	t->nid.cbSize = sizeof(t->nid);
 	t->nid.hWnd = t->hwnd;
 	t->nid.uID = 100;
-	t->nid.uFlags = NIF_ICON;
+	t->nid.uFlags = NIF_ICON | NIF_TIP;
+	lstrcpyA(t->nid.szTip,
+			 "Virgo - Desktop 1\n"
+			 "ALT+1-6: Switch\n"
+			 "CTRL+1-6: Move window\n"
+			 "ALT+Bksp: Previous");
 	hdc = GetDC(t->hwnd);
 	t->hBitmap = CreateCompatibleBitmap(hdc, t->bitmapWidth, t->bitmapWidth);
 	t->mdc = CreateCompatibleDC(hdc);
@@ -113,6 +118,7 @@ static void trayicon_set(Trayicon *t, unsigned number)
 	}
 	snumber[0] = number + '0';
 	snumber[1] = 0;
+	t->nid.szTip[16] = snumber[0];
 	DestroyIcon(t->nid.hIcon);
 	t->nid.hIcon = trayicon_draw(t, snumber, 1);
 	Shell_NotifyIcon(NIM_MODIFY, &t->nid);
@@ -175,13 +181,9 @@ static unsigned is_valid_window(HWND hwnd)
 	return (wi.dwStyle & WS_VISIBLE) && !(wi.dwExStyle & WS_EX_TOOLWINDOW);
 }
 
-static void register_hotkey(unsigned id, unsigned mod, unsigned vk)
+static unsigned register_hotkey(unsigned id, unsigned mod, unsigned vk)
 {
-	if (!RegisterHotKey(NULL, id, mod, vk)) {
-		MessageBox(NULL, "could not register hotkey", "error",
-				   MB_ICONEXCLAMATION);
-		ExitProcess(1);
-	}
+	return RegisterHotKey(NULL, id, mod, vk) != 0;
 }
 
 static BOOL enum_func(HWND hwnd, LPARAM lParam)
@@ -214,8 +216,9 @@ static void virgo_update(Virgo *v)
 		desk = &(v->desktops[i]);
 		for (e = 0; e < desk->count; e++) {
 			hwnd = desk->windows[e];
-			if (!GetWindowThreadProcessId(desk->windows[e], NULL)) {
+			if (!GetWindowThreadProcessId(hwnd, NULL)) {
 				windows_del(desk, hwnd);
+				e--;
 			}
 		}
 	}
@@ -224,6 +227,7 @@ static void virgo_update(Virgo *v)
 		hwnd = desk->windows[i];
 		if (!IsWindowVisible(hwnd)) {
 			windows_del(desk, hwnd);
+			i--;
 		}
 	}
 	EnumWindows((WNDENUMPROC)&enum_func, (LPARAM)v);
@@ -244,6 +248,24 @@ static void virgo_toggle_hotkeys(Virgo *v)
 			UnregisterHotKey(NULL, i * 2 + 1);
 		}
 	}
+}
+
+static BOOL recover_func(HWND hwnd, LPARAM lParam)
+{
+	WINDOWINFO wi;
+	(void)lParam;
+	wi.cbSize = sizeof(wi);
+	GetWindowInfo(hwnd, &wi);
+	if (!(wi.dwStyle & WS_VISIBLE) && !(wi.dwExStyle & WS_EX_TOOLWINDOW)
+		&& (wi.dwStyle & WS_CAPTION)) {
+		ShowWindow(hwnd, SW_SHOW);
+	}
+	return 1;
+}
+
+static void virgo_recover(void)
+{
+	EnumWindows((WNDENUMPROC)&recover_func, 0);
 }
 
 static void virgo_init(Virgo *v)
@@ -318,6 +340,13 @@ void __main(void)
 {
 	Virgo v = {0};
 	MSG msg;
+	if (!CreateMutexA(NULL, TRUE, "virgo_vdm_mutex")) {
+		ExitProcess(1);
+	}
+	if (GetLastError() == ERROR_ALREADY_EXISTS) {
+		ExitProcess(0);
+	}
+	virgo_recover();
 	virgo_init(&v);
 	while (GetMessage(&msg, NULL, 0, 0)) {
 		if (msg.message != WM_HOTKEY) {
